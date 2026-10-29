@@ -42,7 +42,7 @@ clojure -M -m clojure-cli.repl.server repl cider.nrepl/cider-middleware
 
 `clojure-cli.repl.middleware/assoc-response` is a convenience function to
 assoc values onto each eval's response map. The client reads response values
-at `clojure-cli.repl.api/last-response`.
+at `clojure-cli.repl.api.session/last-response`.
 
 ```clojure
 (ns dev.heap

@@ -16,10 +16,10 @@ A segment is a map of `:text` and an optional `:style`:
 
 ```clojure
 (ns dev.prompt
-  (:require [clojure-cli.repl.api :as api]))
+  (:require [clojure-cli.repl.api.session :as session]))
 
 (defn prompt []
-  [{:text @api/current-ns :style {:fg :blue :bold true}}
+  [{:text @session/current-ns :style {:fg :blue :bold true}}
    {:text " => "}])
 ```
 
@@ -31,13 +31,13 @@ A `{:text "\n"}` segment starts a new line and can be used to create multi-line 
 
 ## REPL state
 
-`clojure-cli.repl.api` holds client state a prompt can read:
+A prompt can read this client state:
 
-* `current-ns`: An atom holding the name of the current namespace
-* `last-response`: An atom holding the last eval's nREPL response. An `:ex` key is present if the eval threw an error.
-* `terminal-width`: The current terminal column width.
+* `clojure-cli.repl.api.session/current-ns`: An atom holding the name of the current namespace
+* `clojure-cli.repl.api.session/last-response`: An atom holding the last eval's nREPL response. An `:ex` key is present if the eval threw an error.
+* `clojure-cli.repl.api.output/width`: The current terminal column width.
 
-The rest of the api namespace is documented with [keybindings](keys.md#the-api).
+The rest of the api is documented with [keybindings](keys.md#the-api).
 
 ## Server data
 

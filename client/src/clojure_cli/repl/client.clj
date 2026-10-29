@@ -6,17 +6,20 @@
     [clojure.tools.deps.config :as dc]
     [clojure-cli.repl.host :as host]
     [clojure-cli.repl.nrepl :as nrepl]
-    [clojure-cli.repl.api :as api]
+    [clojure-cli.repl.api.input :as input]
+    [clojure-cli.repl.api.output :as output]
+    [clojure-cli.repl.api.session :as session]
+    [clojure-cli.repl.api.view :as view]
     [clojure-cli.repl.paredit :as paredit]
     [clojure-cli.repl.reader :as reader]
     [clojure-cli.repl.highlight :as highlight]
     [clojure-cli.repl.color :as color])
   (:import
-    [org.jline.terminal Terminal Terminal$Signal Terminal$SignalHandler TerminalBuilder]
+    [org.jline.terminal Terminal$Signal Terminal$SignalHandler TerminalBuilder]
     [org.jline.reader Buffer Candidate Completer LineReader LineReaderBuilder Reference Widget EndOfFileException UserInterruptException]
     [org.jline.reader.impl LineReaderImpl]
-    [org.jline.keymap KeyMap BindingReader]
-    [org.jline.utils AttributedString Display InfoCmp$Capability]))
+    [org.jline.keymap KeyMap]
+    [org.jline.utils AttributedString]))
 
 (set! *warn-on-reflection* true)
 
@@ -24,7 +27,7 @@
 
 (defn hide-doc []
   (reset! doc-view {:token nil :text nil})
-  (api/show-below nil))
+  (output/show-below nil))
 
 (defn cursor-at-end?
   "True when nothing other than possible whitespace follows the cursor in the buffer."
@@ -125,7 +128,7 @@
             src (.line line)
             context (str (subs src 0 start) "__prefix__" (subs src (+ start (count word))))]
         (when (seq prefix)
-          (let [completions (:completions (nrepl/request @api/session {:op "completions" :prefix prefix :ns @api/current-ns :options {:context context}}))]
+          (let [completions (:completions (nrepl/request @session/session {:op "completions" :prefix prefix :ns @session/current-ns :options {:context context}}))]
             (doseq [{:keys [candidate type]} completions]
               (.add candidates (Candidate. candidate candidate nil type nil nil false)))))))))
 
@@ -158,7 +161,7 @@
     rdr))
 
 (defn default-prompt []
-  [{:text @api/current-ns :style {:fg :blue :bold true}}
+  [{:text @session/current-ns :style {:fg :blue :bold true}}
    {:text " => "}])
 
 (defn render-prompt ^String [prompt-fn]
@@ -177,12 +180,12 @@
   "Widget evaluating the form at the cursor and printing the value above the prompt.
   User configurable under :eval-form-at-cursor"
   [^LineReader rdr]
-  (api/widget
+  (input/widget
     (fn []
       (let [buf (.getBuffer rdr)]
         (when-let [code (reader/form-at-cursor (.toString buf) (.cursor buf))]
-          (let [{:keys [value err]} (api/eval-code code)]
-            (api/print-above [{:text (str "=> " (or value err) "\n")
+          (let [{:keys [value err]} (session/eval-code code)]
+            (output/print-above [{:text (str "=> " (or value err) "\n")
                                :style {:faint true}}])))))))
 
 (defn doc-preview [text cap]
@@ -194,17 +197,17 @@
 (defn show-preview
   "Preview the doc for the token below the user input. Height is capped to 25% of the screen"
   [token]
-  (let [{:keys [doc]} (nrepl/request @api/session {:op "doc" :sym token :ns @api/current-ns})
+  (let [{:keys [doc]} (nrepl/request @session/session {:op "doc" :sym token :ns @session/current-ns})
         text (str/trim-newline (or doc ""))]
     (reset! doc-view {:token token :text text})
-    (api/show-below [{:text (doc-preview text (quot (api/terminal-height) 4))
+    (output/show-below [{:text (doc-preview text (quot (output/height) 4))
                       :style {:faint true}}])))
 
 (defn doc-at-cursor
   "Widget previewing the doc for the token at the cursor.
   Sends the full doc to pager when the preview is already showing."
   [^LineReader rdr]
-  (api/widget
+  (input/widget
     (fn []
       (let [buf (.getBuffer rdr)
             src (.toString buf)
@@ -212,22 +215,13 @@
             previewing? (and (some? token) (= token (:token @doc-view)))
             symbol-token? (symbol? (try (edn/read-string token) (catch Exception _ nil)))]
         (cond
-          previewing?   (do (api/page token (:text @doc-view)) (hide-doc))
+          previewing?   (do (output/page token (:text @doc-view)) (hide-doc))
           symbol-token? (show-preview token)
           :else         (hide-doc))
         (.callWidget rdr "redisplay")))))
 
 (defn inspect-op [message]
-  (edn/read-string (:view (nrepl/request @api/session message))))
-
-(defn puts [^Terminal term capability]
-  (.puts term capability (into-array Object [])))
-
-(defn clamped-line [cols segments]
-  (let [s (color/build-attrib-str (conj segments {:text "\n"}))]
-    (if (> (.columnLength s) cols)
-      (.columnSubSequence s 0 cols)
-      s)))
+  (edn/read-string (:view (nrepl/request @session/session message))))
 
 (defn footer-text [{:keys [start total entries meta-action alt-view]}]
   (let [has-entries? (boolean (seq entries))]
@@ -255,126 +249,89 @@
 (defn inspector-lines [{:keys [path info header] :as view} cursor cols footer]
   (let [head [(breadcrumb path info cols) [{:text header :style {:bold true}}]]
         body (body-rows view cursor)
-        tail [[{:text ""}] [{:text (or footer (footer-text view)) :style {:faint true}}]]
-        rows (reduce into [head body tail])]
-    (mapv #(clamped-line cols %) rows)))
+        tail [[{:text ""}] (or footer [{:text (footer-text view) :style {:faint true}}])]]
+    (reduce into [head body tail])))
 
-(defn inspector-keymap [^Terminal term]
-  (let [keymap (KeyMap.)
-        bind (fn [action & sequences]
-               (doseq [^CharSequence sequence sequences]
-                 (.bind keymap action sequence)))]
-    (bind :up (KeyMap/key term InfoCmp$Capability/key_up) "k")
-    (bind :down (KeyMap/key term InfoCmp$Capability/key_down) "j")
-    (bind :in (KeyMap/key term InfoCmp$Capability/key_right) "l" "\r")
-    (bind :out (KeyMap/key term InfoCmp$Capability/key_left) "h")
-    (bind :page-down " " (KeyMap/ctrl \D))
-    (bind :page-up "b" (KeyMap/ctrl \U))
-    (bind :def "d")
-    (bind :meta "m")
-    (bind :view "v")
-    (bind :quit "q")
-    keymap))
-
-(defn read-name [^Terminal term ^Display display ^BindingReader binding-reader view cursor cols]
-  (puts term InfoCmp$Capability/cursor_normal)
-  (let [result (loop [buf ""]
-                 (.update display (inspector-lines view cursor cols (str "def as: " buf)) -1)
-                 (let [key-code (.readCharacter binding-reader)
-                       commit? (= key-code (int \return))
-                       cancel? (or (= key-code 27) (= key-code -1))
-                       delete? (or (= key-code (int \backspace)) (= key-code 127))
-                       control? (Character/isISOControl (int key-code))]
+(defn inspector-render [{:keys [view cursor note naming]} {:keys [cols]}]
+  (inspector-lines view cursor cols
                    (cond
-                     commit? (not-empty buf)
-                     cancel? nil
-                     delete? (recur (apply str (butlast buf)))
-                     control? (recur buf)
-                     :else (recur (str buf (char key-code))))))]
-    (puts term InfoCmp$Capability/cursor_invisible)
-    result))
+                     naming (into [{:text "def as: " :style {:faint true}}] (view/field-segments naming true))
+                     note [{:text note :style {:faint true}}])))
 
-(defn enter-alt-screen [^Terminal term]
-  (puts term InfoCmp$Capability/enter_ca_mode)
-  (puts term InfoCmp$Capability/clear_screen)
-  (puts term InfoCmp$Capability/cursor_invisible))
+(defn naming-step [{:keys [naming] :as state} action]
+  (case action
+    :submit (if (seq (:text naming))
+              (let [result (inspect-op {:op "inspect-def" :name (:text naming)})]
+                (assoc state :view result :naming nil :note (or (:note result) (str "def'd " (:defd result)))))
+              (assoc state :naming nil))
+    :cancel (assoc state :naming nil)
+    (assoc state :naming (view/field-step naming action))))
 
-(defn exit-alt-screen [^Terminal term]
-  (puts term InfoCmp$Capability/cursor_normal)
-  (puts term InfoCmp$Capability/exit_ca_mode)
-  (puts term InfoCmp$Capability/keypad_xmit)
-  (.flush (.writer term)))
+(defn inspector-step [{:keys [view cursor naming] :as state} action]
+  (if naming
+    (naming-step state action)
+    (let [n (count (:entries view))
+          start (or (:start view) 0)
+          total (or (:total view) 0)
+          page (fn [delta] (inspect-op {:op "inspect-page" :delta delta}))
+          show (fn [view cursor note] (assoc state :view view :cursor cursor :note note))]
+      (case action
+        :down (cond
+                (< (inc cursor) n) (show view (inc cursor) nil)
+                (< (+ start n) total) (show (page 1) 0 nil)
+                :else (show view cursor nil))
+        :up (cond
+              (pos? cursor) (show view (dec cursor) nil)
+              (pos? start) (let [prev (page -1)] (show prev (dec (count (:entries prev))) nil))
+              :else (show view cursor nil))
+        :in (if (pos? n)
+              (show (inspect-op {:op "inspect-in" :idx (+ start cursor)}) 0 nil)
+              (show view cursor nil))
+        :out (let [new-view (inspect-op {:op "inspect-out"})]
+               (show new-view (:cursor new-view 0) nil))
+        :page-down (show (page 1) 0 nil)
+        :page-up (show (page -1) 0 nil)
+        :meta (let [new-view (inspect-op {:op "inspect-toggle-meta" :cursor cursor})]
+                (show new-view (:cursor new-view 0) (:note new-view)))
+        :view (let [new-view (inspect-op {:op "inspect-toggle-table"})]
+                (show new-view cursor (:note new-view)))
+        :def (assoc state :naming {:text "" :cursor 0} :note nil)
+        :quit (view/close nil)
+        state))))
 
-(defn def-var [prompt-name view cursor]
-  (if-let [var-name (prompt-name view cursor)]
-    (let [result (inspect-op {:op "inspect-def" :name var-name})]
-      [result cursor (or (:note result) (str "def'd " (:defd result)))])
-    [view cursor nil]))
+(def inspector-bindings
+  {:up ["<up>" "k"]
+   :down ["<down>" "j"]
+   :in ["<right>" "l" "RET"]
+   :out ["<left>" "h"]
+   :page-down ["SPC" "C-d"]
+   :page-up ["b" "C-u"]
+   :def ["d"]
+   :meta ["m"]
+   :view ["v"]
+   :quit ["q"]})
 
-(defn inspector-step [prompt-name key view cursor]
-  (let [n (count (:entries view))
-        start (or (:start view) 0)
-        total (or (:total view) 0)
-        page (fn [delta] (inspect-op {:op "inspect-page" :delta delta}))]
-    (case key
-      :down (cond
-              (< (inc cursor) n) [view (inc cursor) nil]
-              (< (+ start n) total) [(page 1) 0 nil]
-              :else [view cursor nil])
-      :up (cond
-            (pos? cursor) [view (dec cursor) nil]
-            (pos? start) (let [prev (page -1)] [prev (dec (count (:entries prev))) nil])
-            :else [view cursor nil])
-      :in (if (pos? n)
-            [(inspect-op {:op "inspect-in" :idx (+ start cursor)}) 0 nil]
-            [view cursor nil])
-      :out (let [new-view (inspect-op {:op "inspect-out"})]
-             [new-view (:cursor new-view 0) nil])
-      :page-down [(page 1) 0 nil]
-      :page-up [(page -1) 0 nil]
-      :meta (let [new-view (inspect-op {:op "inspect-toggle-meta" :cursor cursor})]
-              [new-view (:cursor new-view 0) (:note new-view)])
-      :view (let [new-view (inspect-op {:op "inspect-toggle-table"})]
-              [new-view cursor (:note new-view)])
-      :def (def-var prompt-name view cursor)
-      :quit nil)))
-
-(defn inspector-loop [^Terminal term ^Display display cols initial-view]
-  (let [keymap (inspector-keymap term)
-        binding-reader (BindingReader. (.reader term))
-        prompt-name (fn [view cursor]
-                      (read-name term display binding-reader view cursor cols))]
-    (loop [view initial-view cursor 0 footer nil]
-      (.update display (inspector-lines view cursor cols footer) -1)
-      (let [key (.readBinding binding-reader keymap)]
-        (when-let [[view cursor footer] (inspector-step prompt-name key view cursor)]
-          (recur view (long cursor) footer))))))
-
-(defn inspect [^LineReader rdr]
-  (api/widget
+(defn inspect []
+  (input/widget
     (fn []
-      (let [term (api/terminal)
-            cols (api/terminal-width)
-            height (api/terminal-height)
-            rows (max 1 (- height 5))
-            initial-view (inspect-op {:op "inspect-start" :rows rows :cols cols})
-            display (doto (Display. term true) (.resize height cols))]
-        (enter-alt-screen term)
-        (inspector-loop term display cols initial-view)
-        (exit-alt-screen term)
-        (.callWidget rdr "redisplay")))))
+      (let [rows (max 1 (- (output/height) 5))]
+        (view/run {:init {:view (inspect-op {:op "inspect-start" :rows rows :cols (output/width)})
+                          :cursor 0}
+                   :bindings #(if (:naming %) view/field-bindings inspector-bindings)
+                   :render inspector-render
+                   :step inspector-step})))))
 
 (defn auto-require
   "Requires libspecs in ns-name on the server.
    Prints the error if a libspec fails to load."
   [ns-name libspecs]
   (when (seq libspecs)
-    (when-let [error (:error (nrepl/request @api/session {:op "auto-require" :libspecs (pr-str libspecs) :ns ns-name}))]
+    (when-let [error (:error (nrepl/request @session/session {:op "auto-require" :libspecs (pr-str libspecs) :ns ns-name}))]
       (println "clojure-cli.repl: :auto-require failed:" error))))
 
 (defn enter-ns [ns-name libspecs]
-  (when (and ns-name (not= ns-name @api/current-ns))
-    (reset! api/current-ns ns-name)
+  (when (and ns-name (not= ns-name @session/current-ns))
+    (reset! session/current-ns ns-name)
     (auto-require ns-name libspecs)))
 
 (defn align [code column width]
@@ -383,25 +340,25 @@
                (str "\n" (apply str (repeat width \space)))))
 
 (defn prompt-in [prompt-fn ns-name]
-  (let [own-ns @api/current-ns]
-    (reset! api/current-ns (or ns-name own-ns)) ; load-file doesn't have a ns
+  (let [own-ns @session/current-ns]
+    (reset! session/current-ns (or ns-name own-ns)) ; load-file doesn't have a ns
     (try (vec (prompt-fn))
-         (finally (reset! api/current-ns own-ns)))))
+         (finally (reset! session/current-ns own-ns)))))
 
 (defn print-echo [{:keys [code column] ns-name :ns} prompt-fn]
   (let [prompt (prompt-in prompt-fn ns-name)
         width (.columnLength ^AttributedString (last (.columnSplitLength (color/build-attrib-str prompt) Integer/MAX_VALUE)))]
-    (api/print-above (conj prompt {:text (align code (or column 1) width) :style {:faint true}}))))
+    (output/print-above (conj prompt {:text (align code (or column 1) width) :style {:faint true}}))))
 
 (defn refresh-prompt [response ^LineReaderImpl rdr prompt-fn libspecs follow-ns?]
-  (reset! api/last-response response)
+  (reset! session/last-response response)
   (when follow-ns? (enter-ns (:ns response) libspecs))
   (.setPrompt rdr (render-prompt prompt-fn))
   (.redisplay rdr))
 
 (defn show-reply [evals {:keys [eval-id code out err value status] :as reply} rdr prompt-fn libspecs follow-ns? echo-code?]
   (when (and code echo-code?) (print-echo reply prompt-fn))
-  (when-let [text (or out err value)] (api/print-above [{:text (str/trim-newline text)}]))
+  (when-let [text (or out err value)] (output/print-above [{:text (str/trim-newline text)}]))
   (let [merged (merge (get evals eval-id) reply)]
     (if (some #{"eval-done"} status)
       (do (refresh-prompt merged rdr prompt-fn libspecs follow-ns?)
@@ -417,7 +374,7 @@
     (reduce (fn [evals reply]
               (try (show-reply evals reply rdr prompt-fn libspecs follow-ns? echo-code?)
                    (catch Throwable e
-                     (api/print-above [{:text (str "clojure-cli.repl: watch: " (ex-message e))}])
+                     (output/print-above [{:text (str "clojure-cli.repl: watch: " (ex-message e))}])
                      evals)))
             {}
             (nrepl/watch port session-id))))
@@ -429,14 +386,14 @@
         {:keys [session session-id]} (nrepl/connect port)
         libspecs (:auto-require config)
         rdr (build-reader config (history-file 'org.clojure/clojure-cli.repl config))]
-    (reset! api/reader rdr)
-    (reset! api/session session)
+    (reset! output/reader rdr)
+    (reset! session/session session)
     (when-let [keyseq (:eval-form-at-cursor config)]
-      (api/bind-key rdr (api/key-sequence keyseq) (eval-form rdr)))
+      (input/bind-key rdr (input/key-sequence keyseq) (eval-form rdr)))
     (when-let [keyseq (:doc-at-cursor config)]
-      (api/bind-key rdr (api/key-sequence keyseq) (doc-at-cursor rdr)))
+      (input/bind-key rdr (input/key-sequence keyseq) (doc-at-cursor rdr)))
     (when-let [keyseq (:inspect config)]
-      (api/bind-key rdr (api/key-sequence keyseq) (inspect rdr)))
+      (input/bind-key rdr (input/key-sequence keyseq) (inspect)))
     (paredit/install config rdr)
     (host/apply-keybindings config rdr)
     ;; ctrl-c during an eval outside of .readLine needs to interrupt the server
@@ -446,15 +403,15 @@
                  (nrepl/interrupt session))))
     (println "connected to nREPL on" port)
     (watch-evals port session-id rdr prompt-fn libspecs (:follow-editor-ns config) (:echo-editor-code config true))
-    (auto-require @api/current-ns libspecs)
+    (auto-require @session/current-ns libspecs)
     (loop []
       (let [line (try (.readLine rdr (render-prompt prompt-fn))
                       (catch UserInterruptException _ "") ; ctrl-c
                       (catch EndOfFileException _ nil))] ; ctrl-d
         (when line
           (when-not (str/blank? line)
-            (let [resp (nrepl/eval-code session line @api/current-ns)]
-              (reset! api/last-response resp)
+            (let [resp (nrepl/eval-code session line @session/current-ns)]
+              (reset! session/last-response resp)
               (enter-ns (:ns resp) libspecs)))
           (recur))))
     ;; jline and the nrepl client leave non-daemon threads behind

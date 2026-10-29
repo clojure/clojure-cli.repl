@@ -1,7 +1,7 @@
 (ns dev.keybindings
-  (:require [clojure-cli.repl.api :as api]))
+  (:require [clojure-cli.repl.api.input :as input]))
 
 (defn install [reader]
-  (api/bind-key reader (api/key-sequence "C-t")
-                (api/widget
-                  (fn [] (.write (.getBuffer reader) (str (random-uuid)))))))
+  (input/bind-key reader (input/key-sequence "C-t")
+                  (input/widget
+                    (fn [] (.write (.getBuffer reader) (str (random-uuid)))))))

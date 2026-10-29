@@ -1,6 +1,7 @@
 (ns dev.full-width-prompt
   (:require
-    [clojure-cli.repl.api :as api])
+    [clojure-cli.repl.api.output :as output]
+    [clojure-cli.repl.api.session :as session])
   (:import
     [java.time LocalTime]
     [java.time.format DateTimeFormatter]))
@@ -39,7 +40,7 @@
 (def scheme (color-schemes :dark))
 
 (defn eval-time-str []
-  (when-let [t (:clojure-cli.repl/nanos @api/last-response)]
+  (when-let [t (:clojure-cli.repl/nanos @session/last-response)]
     (cond
       (< t 1000)(str t "ns")
       (< t 1000000) (str (quot t 1000) "µs")
@@ -49,9 +50,9 @@
   "Amount of used server heap of total avilable after last eval.
   Requires user supplied heap middleware."
   []
-  (when-let [used (:clojure-cli.repl/heap-used @api/last-response)]
+  (when-let [used (:clojure-cli.repl/heap-used @session/last-response)]
     (str (quot used mb) "M/"
-         (quot (:clojure-cli.repl/heap-max @api/last-response) gb) "G")))
+         (quot (:clojure-cli.repl/heap-max @session/last-response) gb) "G")))
 
 (defn seg [style text]
   (when text
@@ -67,9 +68,9 @@
     (reduce + widths)))
 
 (defn prompt []
-  (let [resp @api/last-response
+  (let [resp @session/last-response
         left (remove nil?
-               [(seg :ns @api/current-ns)
+               [(seg :ns @session/current-ns)
                 (when resp (if (:ex resp) (seg :err error) (seg :ok check)))
                 (seg :time (eval-time-str))
                 (seg :heap (heap-str))])
@@ -77,7 +78,7 @@
         fade-in  {:text sep-l :style {:fg (:bg (scheme :clock))}}
         clock    (seg :clock (.format (LocalTime/now) time-fmt))
         fade-out {:text sep-r :style {:fg (:bg (scheme :clock))}}
-        pad (max 0 (- (api/terminal-width)
+        pad (max 0 (- (output/width)
                       (display-width left-segs)
                       (display-width [fade-in clock fade-out])))]
     (into left-segs

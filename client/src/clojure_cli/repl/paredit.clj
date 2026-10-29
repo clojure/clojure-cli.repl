@@ -1,6 +1,6 @@
 (ns clojure-cli.repl.paredit
   (:require
-    [clojure-cli.repl.api :as api]
+    [clojure-cli.repl.api.input :as input]
     [clojure.string :as str]
     [rewrite-clj.paredit :as pe]
     [rewrite-clj.zip :as z])
@@ -78,4 +78,4 @@
   (doseq [op-key (keys ops)
           :let [keyseq (get config op-key)]
           :when keyseq]
-    (api/bind-key rdr (api/key-sequence keyseq) (api/widget #(edit rdr op-key)))))
+    (input/bind-key rdr (input/key-sequence keyseq) (input/widget #(edit rdr op-key)))))
