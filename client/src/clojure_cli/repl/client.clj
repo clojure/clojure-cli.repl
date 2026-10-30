@@ -258,24 +258,24 @@
                      naming (into [{:text "def as: " :style {:faint true}}] (view/field-segments naming true))
                      note [{:text note :style {:faint true}}])))
 
-(defn naming-step [{:keys [naming] :as state} action]
-  (case action
+(defn naming-step [{:keys [naming] :as state} [tag :as tagged-vector]]
+  (case tag
     :submit (if (seq (:text naming))
               (let [result (inspect-op {:op "inspect-def" :name (:text naming)})]
                 (assoc state :view result :naming nil :note (or (:note result) (str "def'd " (:defd result)))))
               (assoc state :naming nil))
     :cancel (assoc state :naming nil)
-    (assoc state :naming (view/field-step naming action))))
+    (assoc state :naming (view/field-step naming tagged-vector))))
 
-(defn inspector-step [{:keys [view cursor naming] :as state} action]
+(defn inspector-step [{:keys [view cursor naming] :as state} [tag :as tagged-vector]]
   (if naming
-    (naming-step state action)
+    (naming-step state tagged-vector)
     (let [n (count (:entries view))
           start (or (:start view) 0)
           total (or (:total view) 0)
           page (fn [delta] (inspect-op {:op "inspect-page" :delta delta}))
           show (fn [view cursor note] (assoc state :view view :cursor cursor :note note))]
-      (case action
+      (case tag
         :down (cond
                 (< (inc cursor) n) (show view (inc cursor) nil)
                 (< (+ start n) total) (show (page 1) 0 nil)

@@ -39,32 +39,36 @@
           (draw screen render state))
         (recur new-size)))))
 
+(def ^:private reserved-tags #{:char :tick :resize})
+
 (defn ^:private jline-keymap [bindings]
   (let [keymap (KeyMap.)]
-    (doseq [[action key-strings] bindings
+    (doseq [[tag key-strings] bindings
             key-string key-strings]
-      (.bind keymap action ^CharSequence (input/key-sequence key-string)))
+      (when (reserved-tags tag)
+        (throw (ex-info (str "clojure-cli.repl: " tag " is reserved and cannot be bound") {:tag tag})))
+      (.bind keymap tag ^CharSequence (input/key-sequence key-string)))
     (.setUnicode keymap ::nomatch)
     (.setNomatch keymap ::nomatch)
     keymap))
 
-(defn ^:private read-action [{:keys [^BindingReader binding-reader]} bindings]
-  (let [action (.readBinding binding-reader (jline-keymap bindings))
-        typed (.getLastBinding binding-reader)
-        unbound? (= action ::nomatch)
+(defn ^:private tagged-vector [tag ^String typed]
+  (let [unbound? (= tag ::nomatch)
         printable? (and (= 1 (count typed)) (not (Character/isISOControl (.charAt typed 0))))]
-    (if (and unbound? printable?)
-      {:char (.charAt typed 0)}
-      action)))
+    (cond
+      (and unbound? printable?) [:char (.charAt typed 0)]
+      unbound? ::nomatch
+      :else [tag])))
 
-(defn ^:private run-view [screen {:keys [init bindings render step]}]
+(defn ^:private run-view [{:keys [^BindingReader binding-reader] :as screen} {:keys [init bindings render step]}]
   (loop [state init]
     (draw screen render state)
     (redraw-on-resize screen render state)
-    (let [action (read-action screen (bindings state))]
-      (if (= action ::nomatch)
+    (let [tag (.readBinding binding-reader (jline-keymap (bindings state)))
+          tagged (tagged-vector tag (.getLastBinding binding-reader))]
+      (if (= tagged ::nomatch)
         (recur state)
-        (let [next-state (step state action)]
+        (let [next-state (step state tagged)]
           (if (reduced? next-state)
             @next-state
             (recur next-state)))))))
@@ -73,13 +77,14 @@
   "Runs the view map full screen. Returns the value given to close.
    view map:
    :init     Starting state
-   :bindings A function of the state returning a map of keyword to key strings.
-             Keywords are passed to :step when their key is pressed.
+   :bindings A function of the state returning a map of tag to key strings.
+             Tags are passed to :step as [tag] when their key is pressed.
+             The tags :char, :tick and :resize are reserved.
    :render   A function of the state and {:rows n :cols n} returning rows.
              Each row is a vector of segments.
-   :step     A function of the state and a binding keyword returning the next
-             state, or (close value) to end the view. If a printable key is
-             not bound step receives {:char c} so a view can take text input."
+   :step     A function of the state and a tagged vector returning the next
+             state, or (close value) to end the view. An unbound printable key
+             gives [:char c] so a view can take text input."
   [view]
   (if *screen*
     (run-view *screen* view)
@@ -110,21 +115,20 @@
    :cancel ["ESC"]
    :next ["TAB"]})
 
-(defn field-step [{:keys [text cursor] :as field} action]
+(defn field-step [{:keys [text cursor] :as field} [tag typed-char]]
   (let [before (subs text 0 cursor)
         after (subs text cursor)]
-    (if-let [c (:char action)]
-      (assoc field :text (str before c after) :cursor (inc cursor))
-      (case action
-        :left (assoc field :cursor (max 0 (dec cursor)))
-        :right (assoc field :cursor (min (count text) (inc cursor)))
-        :home (assoc field :cursor 0)
-        :end (assoc field :cursor (count text))
-        :backspace (let [new-cursor (max 0 (dec cursor))]
-                     (assoc field :text (str (subs before 0 new-cursor) after) :cursor new-cursor))
-        :delete (assoc field :text (str before (subs after (min 1 (count after)))))
-        :kill (assoc field :text before)
-        field))))
+    (case tag
+      :char (assoc field :text (str before typed-char after) :cursor (inc cursor))
+      :left (assoc field :cursor (max 0 (dec cursor)))
+      :right (assoc field :cursor (min (count text) (inc cursor)))
+      :home (assoc field :cursor 0)
+      :end (assoc field :cursor (count text))
+      :backspace (let [new-cursor (max 0 (dec cursor))]
+                   (assoc field :text (str (subs before 0 new-cursor) after) :cursor new-cursor))
+      :delete (assoc field :text (str before (subs after (min 1 (count after)))))
+      :kill (assoc field :text before)
+      field)))
 
 (defn field-segments [{:keys [text cursor]} focused?]
   (if focused?
