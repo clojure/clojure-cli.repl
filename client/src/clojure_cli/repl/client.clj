@@ -2,16 +2,21 @@
   (:require
     [clojure-cli.repl.version-check] ;; keep first
     [clojure.edn :as edn]
+    [clojure.java.io :as io]
     [clojure.string :as str]
     [clojure.tools.deps.config :as dc]
+    [clojure-cli.repl.command-browser :as command-browser]
+    [clojure-cli.repl.config :as config]
+    [clojure-cli.repl.config-editor :as config-editor]
     [clojure-cli.repl.host :as host]
+    [clojure-cli.repl.inspector :as inspector]
     [clojure-cli.repl.nrepl :as nrepl]
     [clojure-cli.repl.api.input :as input]
     [clojure-cli.repl.api.output :as output]
     [clojure-cli.repl.api.session :as session]
-    [clojure-cli.repl.api.view :as view]
     [clojure-cli.repl.paredit :as paredit]
     [clojure-cli.repl.reader :as reader]
+    [clojure-cli.repl.reader-thread :as reader-thread]
     [clojure-cli.repl.highlight :as highlight]
     [clojure-cli.repl.color :as color])
   (:import
@@ -19,7 +24,7 @@
     [org.jline.reader Buffer Candidate Completer LineReader LineReaderBuilder Reference Widget EndOfFileException UserInterruptException]
     [org.jline.reader.impl LineReaderImpl]
     [org.jline.keymap KeyMap]
-    [org.jline.utils AttributedString]))
+    [org.jline.utils AttributedString InfoCmp$Capability]))
 
 (set! *warn-on-reflection* true)
 
@@ -38,11 +43,12 @@
   "Returns a JLine widget for the Enter key. A complete buffer gets submitted
   otherwise write a new indented line. Paired braces always make a complete form
   so if active submitting requires the cursor be at the end."
-  [^LineReader rdr paired?]
+  [^LineReader rdr]
   (reify Widget
     (apply [_]
       (let [buf (.getBuffer rdr)
             line (.toString buf)
+            paired? (:bracket-pairs @config/config)
             ready-to-submit? (and (reader/complete? line)
                                   (if paired? (cursor-at-end? buf) true))]
         (if ready-to-submit?
@@ -65,9 +71,12 @@
 (defn insert-pair [^LineReader rdr open close]
   (reify Widget
     (apply [_]
-      (doto (.getBuffer rdr)
-        (.write (str open close))
-        (.move -1))
+      (let [buf (.getBuffer rdr)]
+        (if (:bracket-pairs @config/config)
+          (doto buf
+            (.write (str open close))
+            (.move -1))
+          (.write buf (str open))))
       true)))
 
 (defn skip-or-insert
@@ -76,8 +85,10 @@
   [^LineReader rdr close]
   (reify Widget
     (apply [_]
-      (let [buf (.getBuffer rdr)]
-        (if (= (.currChar buf) (int close))
+      (let [buf (.getBuffer rdr)
+            paired? (:bracket-pairs @config/config)
+            skip? (and paired? (= (.currChar buf) (int close)))]
+        (if skip?
           (.move buf 1)
           (.write buf (str close))))
       true)))
@@ -89,8 +100,9 @@
   (reify Widget
     (apply [_]
       (let [buf (.getBuffer rdr)
+            paired? (:bracket-pairs @config/config)
             closer (reader/closer-of (char (.prevChar buf)))]
-        (when (and closer (= (int closer) (.currChar buf)))
+        (when (and paired? closer (= (int closer) (.currChar buf)))
           (.delete buf))
         (.backspace buf))
       true)))
@@ -132,7 +144,12 @@
             (doseq [{:keys [candidate type]} completions]
               (.add candidates (Candidate. candidate candidate nil type nil nil false)))))))))
 
-(defn build-reader ^LineReader [{:keys [editing-mode bracket-pairs]} history-file]
+(defn set-editing-mode [^LineReader rdr editing-mode]
+  (let [keymaps (.getKeyMaps rdr)
+        keymap-name (if (= :vi editing-mode) LineReader/VIINS LineReader/EMACS)]
+    (.put keymaps LineReader/MAIN (.get keymaps keymap-name))))
+
+(defn build-reader ^LineReader [{:keys [editing-mode]} history-file]
   (let [terminal (-> (TerminalBuilder/builder)
                      (.system true)
                      (.ffm false)
@@ -146,26 +163,33 @@
                      (.variable LineReader/SECONDARY_PROMPT_PATTERN "%P ")
                      (.variable LineReader/HISTORY_FILE history-file)
                      .build)
-        vi? (= :vi editing-mode)
         keymaps (.getKeyMaps rdr)]
-    (.put (.getWidgets rdr) "indent-or-accept" (indent-or-accept rdr bracket-pairs))
+    (.put (.getWidgets rdr) "indent-or-accept" (indent-or-accept rdr))
     (.put (.getWidgets rdr) "eof-or-delete" (eof-or-delete rdr))
-    (doseq [keymap-name (if vi? [LineReader/VIINS LineReader/VICMD] [LineReader/MAIN])]
+    (doseq [keymap-name [LineReader/EMACS LineReader/VIINS LineReader/VICMD]]
       (let [^KeyMap keymap (.get keymaps keymap-name)]
         (.bind keymap (Reference. "indent-or-accept") "\r")
-        (.bind keymap (Reference. "eof-or-delete") (KeyMap/ctrl \D))
-        (when bracket-pairs (bind-pairs rdr keymap))))
-    (when vi?
-      (.put keymaps LineReader/MAIN (.get keymaps LineReader/VIINS)) ;; `main` is each line's starting keymap defaulted to emacs
-      (unbind-control-self-inserts (.get keymaps LineReader/VIINS)))
+        (.bind keymap (Reference. "eof-or-delete") (KeyMap/ctrl \D))))
+    (bind-pairs rdr (.get keymaps LineReader/EMACS))
+    (bind-pairs rdr (.get keymaps LineReader/VIINS))
+    (unbind-control-self-inserts (.get keymaps LineReader/VIINS))
+    (set-editing-mode rdr editing-mode)
     rdr))
 
 (defn default-prompt []
   [{:text @session/current-ns :style {:fg :blue :bold true}}
    {:text " => "}])
 
-(defn render-prompt ^String [prompt-fn]
-  (.toAnsi (color/build-attrib-str (prompt-fn))))
+(defn prompt-segments []
+  (try
+    (let [prompt-fn (or (host/resolve-prompt @config/config) default-prompt)]
+      (vec (prompt-fn)))
+    (catch Exception e
+      (let [error {:text (str "[:prompt failed: " (ex-message e) "] ") :style {:fg :red}}]
+        (into [error] (default-prompt))))))
+
+(defn render-prompt ^String []
+  (.toAnsi (color/build-attrib-str (prompt-segments))))
 
 (defn history-file
   "REPL history file, location is user configurable [:project|:user] under
@@ -176,17 +200,21 @@
     (.mkdirs (.getParentFile f))
     f))
 
-(defn eval-form
-  "Widget evaluating the form at the cursor and printing the value above the prompt.
+(defn set-history-file [^LineReader rdr config]
+  (let [history (.getHistory rdr)]
+    (.save history)
+    (.setVariable rdr LineReader/HISTORY_FILE (history-file 'org.clojure/clojure-cli.repl config))
+    (.load history)))
+
+(defn eval-form-at-cursor
+  "Evaluates the form at the cursor and prints the value above the prompt.
   User configurable under :eval-form-at-cursor"
   [^LineReader rdr]
-  (input/widget
-    (fn []
-      (let [buf (.getBuffer rdr)]
-        (when-let [code (reader/form-at-cursor (.toString buf) (.cursor buf))]
-          (let [{:keys [value err]} (session/eval-code code)]
-            (output/print-above [{:text (str "=> " (or value err) "\n")
-                               :style {:faint true}}])))))))
+  (let [buf (.getBuffer rdr)]
+    (when-let [code (reader/form-at-cursor (.toString buf) (.cursor buf))]
+      (let [{:keys [value err]} (session/eval-code code)]
+        (output/print-above [{:text (str "=> " (or value err) "\n")
+                              :style {:faint true}}])))))
 
 (defn doc-preview [text cap]
   (let [lines (str/split-lines text)]
@@ -204,164 +232,77 @@
                       :style {:faint true}}])))
 
 (defn doc-at-cursor
-  "Widget previewing the doc for the token at the cursor.
+  "Previews the doc for the token at the cursor.
   Sends the full doc to pager when the preview is already showing."
   [^LineReader rdr]
-  (input/widget
-    (fn []
-      (let [buf (.getBuffer rdr)
-            src (.toString buf)
-            token (reader/token-at-cursor src (.cursor buf))
-            previewing? (and (some? token) (= token (:token @doc-view)))
-            symbol-token? (symbol? (try (edn/read-string token) (catch Exception _ nil)))]
-        (cond
-          previewing?   (do (output/page token (:text @doc-view)) (hide-doc))
-          symbol-token? (show-preview token)
-          :else         (hide-doc))
-        (.callWidget rdr "redisplay")))))
-
-(defn inspect-op [message]
-  (edn/read-string (:view (nrepl/request @session/session message))))
-
-(defn footer-text [{:keys [start total entries meta-action alt-view]}]
-  (let [has-entries? (boolean (seq entries))]
-    (str (when has-entries? (str (inc start) "-" (+ start (count entries)) " of " total "  "))
-         (if has-entries? "←↓↑→/hjkl navigate" "←/h back")
-         " · d def"
-         (when meta-action (str " · m " meta-action))
-         (when alt-view (str " · v " alt-view))
-         " · q quit")))
-
-(defn breadcrumb [path info cols]
-  (let [gap "  "
-        path-width (max 1 (- cols (count info) (count gap))) ;; info could be longer than the path
-        path (if (> (count path) path-width)
-               (str "…" (subs path (inc (- (count path) path-width))))
-               path)]
-    [{:text path :style {:fg :cyan :bold true}}
-     {:text (str gap info) :style {:faint true}}]))
-
-(defn body-rows [{:keys [leaf entries]} cursor]
-  (if leaf
-    (map (fn [leaf-line] [{:text leaf-line}]) (str/split-lines leaf))
-    (map-indexed (fn [i entry] [{:text entry :style (when (= i cursor) {:inverse true})}]) entries)))
-
-(defn inspector-lines [{:keys [path info header] :as view} cursor cols footer]
-  (let [head [(breadcrumb path info cols) [{:text header :style {:bold true}}]]
-        body (body-rows view cursor)
-        tail [[{:text ""}] (or footer [{:text (footer-text view) :style {:faint true}}])]]
-    (reduce into [head body tail])))
-
-(defn inspector-render [{:keys [view cursor note naming]} {:keys [cols]}]
-  (inspector-lines view cursor cols
-                   (cond
-                     naming (into [{:text "def as: " :style {:faint true}}] (view/field-segments naming true))
-                     note [{:text note :style {:faint true}}])))
-
-(defn naming-step [{:keys [naming] :as state} [tag :as tagged-vector]]
-  (case tag
-    :submit (if (seq (:text naming))
-              (let [result (inspect-op {:op "inspect-def" :name (:text naming)})]
-                (assoc state :view result :naming nil :note (or (:note result) (str "def'd " (:defd result)))))
-              (assoc state :naming nil))
-    :cancel (assoc state :naming nil)
-    (assoc state :naming (view/field-step naming tagged-vector))))
-
-(defn inspector-step [{:keys [view cursor naming] :as state} [tag :as tagged-vector]]
-  (if naming
-    (naming-step state tagged-vector)
-    (let [n (count (:entries view))
-          start (or (:start view) 0)
-          total (or (:total view) 0)
-          page (fn [delta] (inspect-op {:op "inspect-page" :delta delta}))
-          show (fn [view cursor note] (assoc state :view view :cursor cursor :note note))]
-      (case tag
-        :down (cond
-                (< (inc cursor) n) (show view (inc cursor) nil)
-                (< (+ start n) total) (show (page 1) 0 nil)
-                :else (show view cursor nil))
-        :up (cond
-              (pos? cursor) (show view (dec cursor) nil)
-              (pos? start) (let [prev (page -1)] (show prev (dec (count (:entries prev))) nil))
-              :else (show view cursor nil))
-        :in (if (pos? n)
-              (show (inspect-op {:op "inspect-in" :idx (+ start cursor)}) 0 nil)
-              (show view cursor nil))
-        :out (let [new-view (inspect-op {:op "inspect-out"})]
-               (show new-view (:cursor new-view 0) nil))
-        :page-down (show (page 1) 0 nil)
-        :page-up (show (page -1) 0 nil)
-        :meta (let [new-view (inspect-op {:op "inspect-toggle-meta" :cursor cursor})]
-                (show new-view (:cursor new-view 0) (:note new-view)))
-        :view (let [new-view (inspect-op {:op "inspect-toggle-table"})]
-                (show new-view cursor (:note new-view)))
-        :def (assoc state :naming {:text "" :cursor 0} :note nil)
-        :quit (view/close nil)
-        state))))
-
-(def inspector-bindings
-  {:up ["<up>" "k"]
-   :down ["<down>" "j"]
-   :in ["<right>" "l" "RET"]
-   :out ["<left>" "h"]
-   :page-down ["SPC" "C-d"]
-   :page-up ["b" "C-u"]
-   :def ["d"]
-   :meta ["m"]
-   :view ["v"]
-   :quit ["q"]})
-
-(defn inspect []
-  (input/widget
-    (fn []
-      (let [rows (max 1 (- (output/height) 5))]
-        (view/run {:init {:view (inspect-op {:op "inspect-start" :rows rows :cols (output/width)})
-                          :cursor 0}
-                   :bindings #(if (:naming %) view/field-bindings inspector-bindings)
-                   :render inspector-render
-                   :step inspector-step})))))
+  (let [buf (.getBuffer rdr)
+        src (.toString buf)
+        token (reader/token-at-cursor src (.cursor buf))
+        previewing? (and (some? token) (= token (:token @doc-view)))
+        symbol-token? (symbol? (try (edn/read-string token) (catch Exception _ nil)))]
+    (cond
+      previewing?   (do (output/page token (:text @doc-view)) (hide-doc))
+      symbol-token? (show-preview token)
+      :else         (hide-doc))
+    (.callWidget rdr "redisplay")))
 
 (defn auto-require
-  "Requires libspecs in ns-name on the server.
+  "Requires the configured libspecs in ns-name on the server.
    Prints the error if a libspec fails to load."
-  [ns-name libspecs]
-  (when (seq libspecs)
-    (when-let [error (:error (nrepl/request @session/session {:op "auto-require" :libspecs (pr-str libspecs) :ns ns-name}))]
-      (println "clojure-cli.repl: :auto-require failed:" error))))
+  [ns-name]
+  (let [libspecs (:auto-require @config/config)]
+    (when (seq libspecs)
+      (when-let [error (:error (nrepl/request @session/session {:op "auto-require" :libspecs (pr-str libspecs) :ns ns-name}))]
+        (output/print-above [{:text (str "clojure-cli.repl: :auto-require failed: " error)}])))))
 
-(defn enter-ns [ns-name libspecs]
+(defn enter-ns [ns-name]
   (when (and ns-name (not= ns-name @session/current-ns))
     (reset! session/current-ns ns-name)
-    (auto-require ns-name libspecs)))
+    (auto-require ns-name)))
 
 (defn align [code column width]
   (str/replace code
                (re-pattern (str "\n {0," (dec column) "}"))
                (str "\n" (apply str (repeat width \space)))))
 
-(defn prompt-in [prompt-fn ns-name]
+(defn prompt-in [ns-name]
   (let [own-ns @session/current-ns]
     (reset! session/current-ns (or ns-name own-ns)) ; load-file doesn't have a ns
-    (try (vec (prompt-fn))
+    (try (prompt-segments)
          (finally (reset! session/current-ns own-ns)))))
 
-(defn print-echo [{:keys [code column] ns-name :ns} prompt-fn]
-  (let [prompt (prompt-in prompt-fn ns-name)
+(defn print-echo [{:keys [code column] ns-name :ns}]
+  (let [prompt (prompt-in ns-name)
         width (.columnLength ^AttributedString (last (.columnSplitLength (color/build-attrib-str prompt) Integer/MAX_VALUE)))]
     (output/print-above (conj prompt {:text (align code (or column 1) width) :style {:faint true}}))))
 
-(defn refresh-prompt [response ^LineReaderImpl rdr prompt-fn libspecs follow-ns?]
+(defn refresh-prompt [response ^LineReaderImpl rdr]
   (reset! session/last-response response)
-  (when follow-ns? (enter-ns (:ns response) libspecs))
-  (.setPrompt rdr (render-prompt prompt-fn))
-  (.redisplay rdr))
+  (when (:follow-editor-ns @config/config) (enter-ns (:ns response)))
+  (when @reader-thread/reading?
+    (.setPrompt rdr (render-prompt))
+    (.redisplay rdr)))
 
-(defn show-reply [evals {:keys [eval-id code out err value status] :as reply} rdr prompt-fn libspecs follow-ns? echo-code?]
-  (when (and code echo-code?) (print-echo reply prompt-fn))
-  (when-let [text (or out err value)] (output/print-above [{:text (str/trim-newline text)}]))
+(defn print-reply-text [{:keys [out err value]}]
+  (when-let [text (or out err value)]
+    (output/print-above [{:text (str/trim-newline text)}])))
+
+(defn project-relative-path [path]
+  (let [dir (.toPath (io/file (System/getProperty "user.dir")))
+        file (.toPath (io/file path))]
+    (str (if (.startsWith file dir) (.relativize dir file) file))))
+
+(defn print-client-eval-echo [{:keys [op file-path] :as eval-msg}]
+  (let [load-file-code (str "(load-file " (pr-str (some-> file-path project-relative-path)) ")")
+        echo-msg (if (= op "load-file") (assoc eval-msg :code load-file-code) eval-msg)]
+    (print-echo echo-msg)))
+
+(defn show-reply [evals {:keys [eval-id code status] :as reply} rdr]
+  (when (and code (:echo-editor-code @config/config)) (print-echo reply))
+  (print-reply-text reply)
   (let [merged (merge (get evals eval-id) reply)]
     (if (some #{"eval-done"} status)
-      (do (refresh-prompt merged rdr prompt-fn libspecs follow-ns?)
+      (do (refresh-prompt merged rdr)
           (dissoc evals eval-id))
       (assoc evals eval-id merged))))
 
@@ -369,51 +310,133 @@
   "Runs on its own thread since the main thread is waiting for input.
    Continues to run until the connection is closed.
    Replies are collected until each eval is done."
-  [port session-id rdr prompt-fn libspecs follow-ns? echo-code?]
+  [port session-id rdr]
   (future
     (reduce (fn [evals reply]
-              (try (show-reply evals reply rdr prompt-fn libspecs follow-ns? echo-code?)
+              (try (show-reply evals reply rdr)
                    (catch Throwable e
                      (output/print-above [{:text (str "clojure-cli.repl: watch: " (ex-message e))}])
                      evals)))
             {}
             (nrepl/watch port session-id))))
 
+(defn read-prompt [^LineReader rdr partial-line]
+  (reset! reader-thread/reading? true)
+  (try
+    (if-let [view (reader-thread/next-view)]
+      {:view view :partial-line partial-line}
+      (try {:line (^[String String Character String] LineReader/.readLine
+                   rdr (render-prompt) nil nil partial-line)}
+           (catch UserInterruptException e ; ctrl-c, or a view interrupted the read
+             (if-let [view (reader-thread/next-view)]
+               {:view view :partial-line (.getPartialLine e)}
+               {:line ""}))
+           (catch EndOfFileException _ nil))) ; ctrl-d
+    (finally
+      (reset! reader-thread/reading? false))))
+
+(defn call-in-raw-mode [^LineReader rdr f]
+  (let [term (.getTerminal rdr)
+        attributes (.enterRawMode term)]
+    (.puts term InfoCmp$Capability/keypad_xmit (object-array 0))
+    (try (f)
+         (finally (.setAttributes term attributes)))))
+
+(defn start-client-server [client-port]
+  (try
+    (nrepl/serve client-port
+                 (fn [eval-msg] (when (:echo-editor-code @config/config) (print-client-eval-echo eval-msg)))
+                 print-reply-text)
+    (println "client nREPL server started on port" client-port)
+    (catch java.net.BindException _
+      (println "client nREPL server not started, port" client-port "is in use"))))
+
+(defn eval-line [session line]
+  (let [resp (nrepl/eval-code session line @session/current-ns)]
+    (reset! session/last-response resp)
+    (enter-ns (:ns resp))))
+
+(defn set-config [file-config]
+  (reset! config/config (merge config/defaults file-config)))
+
+(defn bind-keys [rdr config]
+  (let [command-name (fn [config-key] (str (symbol config-key)))
+        key-string (fn [config-key] (get config config-key))]
+    (run! input/key-sequence (keep key-string config/command-keys)) ;; throw on invalid key string
+    (doseq [config-key config/command-keys]
+      (input/set-command-key rdr (command-name config-key) nil))
+    (set-editing-mode rdr (:editing-mode config))
+    (doseq [config-key config/command-keys]
+      (input/set-command-key rdr (command-name config-key) (key-string config-key)))
+    (host/apply-keybindings config rdr)))
+
+(defn apply-config-files [^LineReaderImpl rdr]
+  (let [config (merge config/defaults (dc/config 'org.clojure/clojure-cli.repl))
+        middleware-changed? (not= (:middleware config) (:middleware @config/config))]
+    (nrepl/install-hooks @session/session config)
+    (when middleware-changed?
+      (nrepl/install-middleware @session/session))
+    (bind-keys rdr config)
+    (reset! config/config config)
+    (set-history-file rdr config)
+    (nrepl/request @session/session {:op "dynamic-vars" :values (pr-str config)})
+    (auto-require @session/current-ns)
+    (.setPrompt rdr (render-prompt))))
+
+(defn cause-message [e]
+  (let [cause (ex-cause e)]
+    (if cause
+      (str (ex-message e) " " (ex-message cause))
+      (ex-message e))))
+
+(defn reload-config [rdr]
+  (let [message (try
+                  (apply-config-files rdr)
+                  "config reloaded"
+                  (catch Exception e
+                    (str "config not reloaded: " (cause-message e))))]
+    (output/print-above [{:text (str "clojure-cli.repl: " message)}])))
+
+(defn edit-config [^LineReaderImpl rdr]
+  (if (config-editor/show)
+    (reload-config rdr)
+    (.setPrompt rdr (render-prompt))))
+
 (defn -main [& args]
-  (let [config (host/load-config 'org.clojure/clojure-cli.repl)
-        prompt-fn (or (host/resolve-prompt config) default-prompt)
+  (let [config (set-config (host/load-config 'org.clojure/clojure-cli.repl))
         port (Integer/parseInt (str/trim (or (first args) (slurp ".nrepl-port"))))
         {:keys [session session-id]} (nrepl/connect port)
-        libspecs (:auto-require config)
         rdr (build-reader config (history-file 'org.clojure/clojure-cli.repl config))]
     (reset! output/reader rdr)
     (reset! session/session session)
-    (when-let [keyseq (:eval-form-at-cursor config)]
-      (input/bind-key rdr (input/key-sequence keyseq) (eval-form rdr)))
-    (when-let [keyseq (:doc-at-cursor config)]
-      (input/bind-key rdr (input/key-sequence keyseq) (doc-at-cursor rdr)))
-    (when-let [keyseq (:inspect config)]
-      (input/bind-key rdr (input/key-sequence keyseq) (inspect)))
+    (reset! reader-thread/thread (Thread/currentThread))
+    (input/add-command rdr "eval-form-at-cursor" #(eval-form-at-cursor rdr) {:key (:eval-form-at-cursor config)})
+    (input/add-command rdr "doc-at-cursor" #(doc-at-cursor rdr) {:key (:doc-at-cursor config)})
+    (input/add-command rdr "inspect" inspector/inspect {:key (:inspect config)})
+    (input/add-command rdr "command-browser" #(command-browser/browse rdr) {:key (:command-browser config)})
+    (input/add-command rdr "config-editor" #(edit-config rdr) {:key (:config-editor config)})
+    (input/add-command rdr "reload-config" #(reload-config rdr) {:key (:reload-config config)})
     (paredit/install config rdr)
-    (host/apply-keybindings config rdr)
+    (try
+      (host/apply-keybindings config rdr)
+      (catch Exception e
+        (println "clojure-cli.repl: :keybindings failed:" (cause-message e))))
     ;; ctrl-c during an eval outside of .readLine needs to interrupt the server
     (.handle (.getTerminal rdr) Terminal$Signal/INT
              (reify Terminal$SignalHandler
                (handle [_ _sig]
                  (nrepl/interrupt session))))
     (println "connected to nREPL on" port)
-    (watch-evals port session-id rdr prompt-fn libspecs (:follow-editor-ns config) (:echo-editor-code config true))
-    (auto-require @session/current-ns libspecs)
-    (loop []
-      (let [line (try (.readLine rdr (render-prompt prompt-fn))
-                      (catch UserInterruptException _ "") ; ctrl-c
-                      (catch EndOfFileException _ nil))] ; ctrl-d
-        (when line
-          (when-not (str/blank? line)
-            (let [resp (nrepl/eval-code session line @session/current-ns)]
-              (reset! session/last-response resp)
-              (enter-ns (:ns resp) libspecs)))
-          (recur))))
+    (when-let [client-port (:client-port config)]
+      (start-client-server client-port))
+    (watch-evals port session-id rdr)
+    (auto-require @session/current-ns)
+    (loop [partial-line nil]
+      (when-let [{:keys [line view] :as input} (read-prompt rdr partial-line)]
+        (let [code? (not (str/blank? line))]
+          (when view (call-in-raw-mode rdr view))
+          (when code? (eval-line session line))
+          (recur (:partial-line input)))))
     ;; jline and the nrepl client leave non-daemon threads behind
     (.close (.getTerminal rdr))
     (System/exit 0)))

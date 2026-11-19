@@ -117,6 +117,28 @@
    :expects #{}
    :handles {"auto-require" {}}})
 
+(defn session-dynamic-vars [session]
+  (reduce-kv (fn [values k sym]
+               (assoc values k (get @session (resolve sym))))
+             {}
+             dynamic-vars))
+
+(defn set-session-dynamic-vars [session values]
+  (doseq [[k value] (select-keys values (keys dynamic-vars))]
+    (swap! session assoc (resolve (dynamic-vars k)) value)))
+
+(defn dynamic-vars-middleware [handler]
+  (fn [{:keys [op session values transport] :as msg}]
+    (if (= op "dynamic-vars")
+      (do (set-session-dynamic-vars session (edn/read-string values))
+          (transport/send transport (response-for msg :values (pr-str (session-dynamic-vars session)) :status ["done"])))
+      (handler msg))))
+
+(middleware/set-descriptor! #'dynamic-vars-middleware
+  {:requires #{"clone"}
+   :expects #{}
+   :handles {"dynamic-vars" {}}})
+
 (defn resolve-middleware
   "Resolves a middleware symbol to a seq of vars. A symbol with ^:optional
   resolves to none when its namespace or var is not found.
@@ -126,7 +148,7 @@
             (try (requiring-resolve sym)
                  (catch java.io.FileNotFoundException _ nil))
             (or (requiring-resolve sym)
-                (throw (ex-info (str "clojure-cli.repl: :middleware var not found: " sym) {:middleware sym}))))]
+                (throw (ex-info (str ":middleware var not found: " sym) {:middleware sym}))))]
     (when v
       (if (sequential? @v)
         (mapcat resolve-middleware @v)
@@ -147,7 +169,34 @@
     (try (init)
          (catch Throwable e (println "clojure-cli.repl: :init failed:" (ex-message e))))))
 
-(defn start [{:keys [middleware port init] :as config}]
+(def launcher-middleware (atom []))
+
+(def middleware-handler (atom nil))
+
+(defn build-handler [middleware]
+  (let [extra (mapcat resolve-middleware (into (vec middleware) @launcher-middleware))]
+    (apply server/default-handler
+           #'hooks/middleware
+           #'doc-middleware
+           #'auto-require-middleware
+           #'dynamic-vars-middleware
+           #'inspect/middleware
+           #'watch/middleware
+           extra)))
+
+(defn install-middleware []
+  (try
+    (reset! middleware-handler (build-handler (:middleware (dc/config 'org.clojure/clojure-cli.repl))))
+    {:status ["done"]}
+    (catch Throwable e
+      {:error (ex-message e) :status ["done"]})))
+
+(defn handler [{:keys [op transport] :as msg}]
+  (if (= op "middleware")
+    (transport/send transport (response-for msg (install-middleware)))
+    (@middleware-handler msg)))
+
+(defn start [{:keys [middleware port init] :as config} launcher-symbols]
   (when-let [vars (not-empty (configured-dynamic-vars config))]
     (alter-var-root #'nrepl-config/config assoc :dynamic-vars vars))
   (hooks/install config)
@@ -155,9 +204,9 @@
   (binding [*ns* (the-ns 'user)]
     (apply require main/repl-requires))
   (when init (run-init init))
-  (let [extra (mapcat resolve-middleware middleware)
-        handler (apply server/default-handler #'hooks/middleware #'doc-middleware #'auto-require-middleware #'inspect/middleware #'watch/middleware extra)
-        srv (server/start-server :port (or port 0) :handler handler)]
+  (reset! launcher-middleware launcher-symbols)
+  (reset! middleware-handler (build-handler middleware))
+  (let [srv (server/start-server :port (or port 0) :handler handler)]
     (spit ".nrepl-port" (str (:port srv)))
     srv))
 
@@ -210,14 +259,19 @@
     (reify sun.misc.SignalHandler
       (handle [_ _sig] nil))))
 
+(defn client-deps []
+  (if-let [client-root (System/getProperty "clojure-cli.repl.client-root")]
+    {'clojure-cli.repl/client {:local/root client-root}}
+    (let [version (with-open [rdr (io/reader (io/resource "META-INF/maven/io.github.clojure/clojure-cli.repl-server/pom.properties"))]
+                    (.getProperty (doto (java.util.Properties.) (.load rdr)) "version"))]
+      {'io.github.clojure/clojure-cli.repl-client {:mvn/version version}})))
+
 (defn spawn-client
   "Run the client in its own JVM so its deps stay off the server's classpath."
   ^Process [port]
-  (let [version (with-open [rdr (io/reader (io/resource "META-INF/maven/io.github.clojure/clojure-cli.repl-server/pom.properties"))]
-                  (.getProperty (doto (java.util.Properties.) (.load rdr)) "version"))
-        ^java.util.List cmd ["clojure" "-Sdeps"
+  (let [^java.util.List cmd ["clojure" "-Sdeps"
                              (pr-str {:aliases {:attach {:replace-paths []
-                                                         :replace-deps {'io.github.clojure/clojure-cli.repl-client {:mvn/version version}}
+                                                         :replace-deps (client-deps)
                                                          :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
                                                          :main-opts ["-m" "clojure-cli.repl.client"]}}})
                              "-M:attach" (str port)]]
@@ -233,9 +287,8 @@
 (defn -main [& args]
   (check-clojure-version)
   (let [repl? (= "repl" (first args))
-        launcher-middleware (map symbol (if repl? (rest args) args))
-        config (update (load-config 'org.clojure/clojure-cli.repl) :middleware (fnil into []) launcher-middleware)
-        srv (start config)]
+        launcher-symbols (mapv symbol (if repl? (rest args) args))
+        srv (start (load-config 'org.clojure/clojure-cli.repl) launcher-symbols)]
     (.addShutdownHook (Runtime/getRuntime)
                       (Thread. ^Runnable (fn [] (stop srv)))) ;; on shutdown remove .nrepl-port
     (println "nREPL server started on port" (:port srv))

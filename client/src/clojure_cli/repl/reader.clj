@@ -105,6 +105,7 @@
   Splits words on Clojure token boundaries to support completion."
   []
   (reify Parser
+    (isEscapeChar [_ _] false)
     (parse [_ line cursor context]
       (when (and (= context Parser$ParseContext/ACCEPT_LINE) (not (complete? line)))
         (throw (EOFError. -1 -1 "Incomplete form" "...")))
@@ -130,5 +131,7 @@
         open (or (ffirst enclosing)
                  (when (seq openers) (apply max openers)))]
     (if open
-      (- open (.lastIndexOf src "\n" (int open)))
+      (let [after-open (- open (.lastIndexOf src "\n" (int open)))
+            list? (= \( (.charAt src open))]
+        (if list? (inc after-open) after-open))
       0)))

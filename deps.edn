@@ -10,4 +10,11 @@
   {:replace-paths []
    :replace-deps {clojure-cli.repl/client {:local/root "client"}}
    :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
-   :main-opts ["-m" "clojure-cli.repl.client"]}}}
+   :main-opts ["-m" "clojure-cli.repl.client"]}
+
+  ;; server that spawns the terminal client from source
+  :repl
+  {:replace-paths []
+   :replace-deps {clojure-cli.repl/server {:local/root "server"}}
+   :jvm-opts ["-Dclojure-cli.repl.client-root=client"]
+   :main-opts ["-m" "clojure-cli.repl.server" "repl"]}}}

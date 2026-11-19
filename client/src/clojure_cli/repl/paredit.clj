@@ -75,7 +75,5 @@
         (.cursor buf (as-jline-index out (z/position edited)))))))
 
 (defn install [config rdr]
-  (doseq [op-key (keys ops)
-          :let [keyseq (get config op-key)]
-          :when keyseq]
-    (input/bind-key rdr (input/key-sequence keyseq) (input/widget #(edit rdr op-key)))))
+  (doseq [op-key (keys ops)]
+    (input/add-command rdr (str (symbol op-key)) #(edit rdr op-key) {:key (get config op-key)})))

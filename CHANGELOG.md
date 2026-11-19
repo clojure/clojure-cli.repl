@@ -1,6 +1,17 @@
 Changelog
 ===========
 
+* 0.3.0 on Dec 28, 2026
+  * Deprecated: `clojure-cli.repl.api` is split into three namespaces. See [the new namespace of each function](client/src/clojure_cli/repl/api.clj)
+  * Add `clojure-cli.repl.api.view` to run full-screen views
+  * Add `:client-port` to connect an editor to the client
+  * Add the command browser on `C-x p`, and `input/add-command`
+  * Add the config editor
+  * Add the `reload-config` command
+  * Each structural editing op has a default `C-x` key
+  * A new line inside a list indents two columns (#10)
+  * Fix input that contains a backslash (#12)
+  * Remove the example config. The config editor now takes its place
 * 0.2.3 on Oct 26, 2026
   * Update nREPL to 1.8.0
   * Useful error when the client starts with a version less than 1.12

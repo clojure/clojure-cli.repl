@@ -2,7 +2,11 @@
   (:require
     [clojure.java.shell :as sh]
     [clojure.string :as str]
-    [clojure.tools.deps.config :as dc]))
+    [clojure.tools.deps.config :as dc]
+    [clojure-cli.repl.api.input :as input]
+    [clojure-cli.repl.config :as config])
+  (:import
+    [org.jline.reader LineReader]))
 
 (set! *warn-on-reflection* true)
 
@@ -24,18 +28,19 @@
   (when-let [cp (cli-classpath location lib)]
     (classpath-files (dc/data-dir location lib) cp)))
 
+(defn add-to-classpath [files]
+  (let [thread (Thread/currentThread)
+        loader (clojure.lang.DynamicClassLoader. (.getContextClassLoader thread))]
+    (doseq [^java.io.File file files]
+      (.addURL loader (.toURL (.toURI file))))
+    (.setContextClassLoader thread loader)))
+
 (defn load-config
-  "Puts the config classpath on a DynamicClassLoader installed as the thread's
-   context loader. A new loader is required because the app loader cannot be
-   extended. Returns the config map."
+  "Puts the config classpath on the classpath of the current thread. Returns the config map."
   [lib]
   (let [entries (distinct (mapcat #(config-classpath % lib) [:project :user]))]
     (when (seq entries)
-      (let [thread (Thread/currentThread)
-            loader (clojure.lang.DynamicClassLoader. (.getContextClassLoader thread))]
-        (doseq [^java.io.File f entries]
-          (.addURL loader (.toURL (.toURI f))))
-        (.setContextClassLoader thread loader))))
+      (add-to-classpath entries)))
   (dc/config lib))
 
 (defn resolve-prompt
@@ -43,11 +48,25 @@
   [config]
   (when-let [prompt (:prompt config)]
     (or (requiring-resolve prompt)
-        (throw (ex-info (str "clojure-cli.repl: :prompt var not found: " prompt) {:prompt prompt})))))
+        (throw (ex-info (str ":prompt var not found: " prompt) {:prompt prompt})))))
+
+(defn remove-user-commands [^LineReader reader]
+  (let [built-in-names (set (map (fn [config-key] (str (symbol config-key))) config/command-keys))
+        widgets (.getWidgets reader)
+        user-command? (fn [[command-name widget]]
+                        (let [command? (contains? (meta widget) ::input/command)
+                              built-in? (contains? built-in-names command-name)]
+                          (and command? (not built-in?))))
+        user-commands (filterv user-command? widgets)]
+    (doseq [[command-name] user-commands]
+      (input/set-command-key reader command-name nil)
+      (.remove widgets command-name))))
 
 (defn apply-keybindings
   [config reader]
+  (input/unbind-keys)
+  (remove-user-commands reader)
   (when-let [keybindings (:keybindings config)]
     (if-let [f (requiring-resolve keybindings)]
       (f reader)
-      (throw (ex-info (str "clojure-cli.repl: :keybindings var not found: " keybindings) {:keybindings keybindings})))))
+      (throw (ex-info (str ":keybindings var not found: " keybindings) {:keybindings keybindings})))))

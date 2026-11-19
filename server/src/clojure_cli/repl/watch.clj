@@ -53,12 +53,19 @@
                                     (some #{"done" :done} (:status response)) (assoc :status ["eval-done"])))
       this)))
 
+(defn create-missing-ns [{ns-name :ns}]
+  (let [ns-sym (some-> ns-name symbol)]
+    (when (and ns-sym (not (find-ns ns-sym)))
+      (binding [*ns* (create-ns ns-sym)]
+        (refer-clojure)))))
+
 (defn track-eval [handler {:keys [session] :as msg}]
   (swap! sessions assoc (session-id session) session)
   (when (or (:file msg) (contains? @watchers (session-id session)))
     (reset! latest (session-id session)))
   (if (:file msg) ;; Unlike the client, editors send :file with evals
-    (do (reply-to-watchers msg (echoed-request msg))
+    (do (create-missing-ns msg)
+        (reply-to-watchers msg (echoed-request msg))
         (handler (assoc msg :transport (watched-transport msg))))
     (handler msg)))
 

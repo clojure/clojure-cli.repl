@@ -47,5 +47,5 @@
   ^AttributedString [segments]
   (let [asb (AttributedStringBuilder.)]
     (doseq [{:keys [text style]} segments]
-      (.append asb ^String text ^AttributedStyle (build-style style)))
+      (.append asb (str text) ^AttributedStyle (build-style style)))
     (.toAttributedString asb)))

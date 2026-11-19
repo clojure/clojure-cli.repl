@@ -88,18 +88,23 @@
     (is (= 0 (sut/indent-column "(foo)" 5)))
     (is (= 0 (sut/indent-column "[1 2 3]" 7))))
   (testing "cursor at the end of unclosed line"
-    (is (= 1 (sut/indent-column "(foo" 4)))
+    (is (= 2 (sut/indent-column "(foo" 4)))
     (is (= 1 (sut/indent-column "[1 2 3" 6)))
-    (is (= 4 (sut/indent-column "abc(def" 7)))
-    (is (= 12 (sut/indent-column "(let [x 1] (foo" 15))))
+    (is (= 5 (sut/indent-column "abc(def" 7)))
+    (is (= 13 (sut/indent-column "(let [x 1] (foo" 15))))
   (testing "paired mode curosr inside a balanced form"
-    (is (= 1 (sut/indent-column "(+ 5 6)" 6)))
+    (is (= 2 (sut/indent-column "(+ 5 6)" 6)))
     (is (= 6 (sut/indent-column "(let [y 7])" 9)))
-    (is (= 1 (sut/indent-column "(let [y 7])" 10))))
+    (is (= 2 (sut/indent-column "(let [y 7])" 10))))
   (testing "cursor beyond balanced for does not indent"
-    (is (= 1 (sut/indent-column "(foo (bar)" 10))))
+    (is (= 2 (sut/indent-column "(foo (bar)" 10))))
   (testing "indent is relative to the current line"
-    (is (= 2 (sut/indent-column "(let\n (foo" 10)))))
+    (is (= 3 (sut/indent-column "(let\n (foo" 10))))
+  (testing "a list indents 2, a vector, map or set indents 1"
+    (is (= 2 (sut/indent-column "(defn f" 7)))
+    (is (= 1 (sut/indent-column "{:a 1" 5)))
+    (is (= 2 (sut/indent-column "#{1 2" 5)))
+    (is (= 2 (sut/indent-column "(defn f\n  \"Multi-line" 21)))))
 
 (deftest form-at-cursor-test
   (testing "innermost form the cursor is in"
@@ -124,3 +129,7 @@
     (is (nil? (sut/token-at-cursor "(a  b)" 3)))
     (is (nil? (sut/token-at-cursor "(map inc)" 0)))
     (is (nil? (sut/token-at-cursor "" 0)))))
+
+(deftest parser-keeps-backslash-test
+  (testing "backslash is not an escape char"
+    (is (false? (.isEscapeChar ^org.jline.reader.Parser (sut/clojure-parser) \\)))))

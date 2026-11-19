@@ -1,6 +1,27 @@
 # Configuration
 
-A config file is a flat map of keyword keys:
+Most settings can be changed in the config editor while the REPL is running.
+The settings are saved in EDN files, which you can also edit by hand.
+
+## Config editor
+
+Open the [command browser](keys.md#command-browser) with `C-x p` and run `config-editor`.
+The editor has tabs for dynamic vars, REPL and input settings, keys, and hooks.
+
+Press `ESC` when you are done. If you made changes, the editor asks whether to
+save them to the project or to the user config file. Saved changes take effect
+immediately, without a restart.
+
+## Config files
+
+The config editor saves to one of two files:
+
+* project: `.cljconf/org.clojure/clojure-cli.repl.edn` in the project dir
+* user: `.cljconf/org.clojure/clojure-cli.repl.edn` in your
+  [Clojure config directory](../README.md#install), usually `~/.clojure`
+
+Each file is a flat map of keyword keys. A key in the project file overrides
+the same key in the user file.
 
 ```clojure
 ;; .cljconf/org.clojure/clojure-cli.repl.edn
@@ -9,24 +30,7 @@ A config file is a flat map of keyword keys:
  :warn-on-reflection true}
 ```
 
-Configuration is the merger of two EDN files:
-
-* user: `~/.clojure/.cljconf/org.clojure/clojure-cli.repl.edn`
-* project: `.cljconf/org.clojure/clojure-cli.repl.edn`, in the project dir
-
-Keys in a project file override those in the user file.
-
-## Example
-
-An [example config](../examples/.cljconf) is provided as a reference or starting point.
-Copy it into the project dir, or into `~/.clojure` for use in all projects:
-
-```
-git clone https://github.com/clojure/clojure-cli.repl.git
-cp -R clojure-cli.repl/examples/.cljconf .
-```
-
-Once in place run `clojure -M:repl` to try it out.
+After you edit a file by hand, run the `reload-config` command to apply the change.
 
 ## Config keys
 
@@ -37,15 +41,12 @@ The scope column names the process a key configures. Either the JLine client or 
 | `:prompt` | client | [qualified symbol](#user-code) | Replaces the [prompt](prompts.md). | `ns => ` |
 | `:editing-mode` | client | `:vi` or `:emacs` | Editing keybindings. | `:emacs` |
 | `:history` | client | `:project` or `:user` | [Where input history persists](#history). | `:user` |
-| `:keybindings` | client | [qualified symbol](#user-code) | [Binds custom keys](keys.md). | none |
 | `:bracket-pairs` | client | boolean | Auto close `[({` characters. | `false` |
-| `:eval-form-at-cursor` | client | [key string](#key-strings) | Eval the form at the cursor, printing the result above the prompt. | none |
-| `:doc-at-cursor` | client | [key string](#key-strings) | Doc for the symbol at the cursor, Clojure or Java. | none |
-| `:inspect` | client | [key string](#key-strings) | Open the [inspector](inspector.md) on the last result. | none |
-| `:paredit/<op>` | client | [key string](#key-strings) | Bind a [structural editing op](editing.md). Example: `:paredit/raise "C-x r"`. | none |
+| `:keybindings` | client | [qualified symbol](#user-code) | [Adds your own commands](keys.md#your-own-commands). | none |
 | `:auto-require` | client | vector of libspecs | [Required into each namespace](#auto-require). | none |
 | `:follow-editor-ns` | client | boolean | Enter the namespace of each eval [sent from an editor](editors.md). | `false` |
 | `:echo-editor-code` | client | boolean | Show the code of each eval [sent from an editor](editors.md) above its output. | `true` |
+| `:client-port` | client | int | nREPL port of the client, for [writing a view](view.md#your-first-view) from an editor. | none |
 | `:middleware` | server | vector of [qualified symbols](#user-code) | [Server data on eval responses](middleware.md). | none |
 | `:eval-hook` | server | [qualified symbol](#user-code) | [Wraps eval](hooks.md). | none |
 | `:print-hook` | server | [qualified symbol](#user-code) | [Wraps result printing](hooks.md). | none |
@@ -61,25 +62,11 @@ The scope column names the process a key configures. Either the JLine client or 
 | `:assert` | server | boolean | `*assert*` | `true` |
 | `:compile-path` | server | string | `*compile-path*` | `"classes"` |
 
-### Key strings
+To set the key for a [built-in command](keys.md#built-in-commands), use the command
+name as the config key, such as `:inspect "C-x i"`.
 
-Key strings use Emacs key notation.
-
-| Key string | Keys |
-|------------|------|
-| `x` | x |
-| `C-e` | ctrl-e |
-| `M-r` | alt-r |
-| `C-M-f` | ctrl-alt-f |
-| `C-x d` | ctrl-x, then d |
-| `TAB` `RET` `SPC` `ESC` `DEL` | named keys |
-| `<up>` `<down>` `<left>` `<right>` `<home>` `<end>` | special keys |
-
-* `C-` and `M-` cannot be used with special keys.
-* `C-c` interrupts and cannot be bound.
-* An invalid key string stops the client with an error.
-
-**NOTE** `M-` keys on macOS only work when your terminal sends Option as Meta.
+`:init`, `:port`, and `:client-port` are set only in a config file. They are read
+at startup, so a change to them needs a restart.
 
 ## History
 
@@ -108,7 +95,8 @@ complete local bindings, add compliment to the server:
 
 ```clojure
 ;; .cljconf/org.clojure/clojure-cli.repl/deps.edn
-{:aliases {:clojure-cli.repl/server {:extra-deps {compliment/compliment {:mvn/version "0.8.2"}}}}}
+{:paths ["src"]
+ :aliases {:clojure-cli.repl/server {:extra-deps {compliment/compliment {:mvn/version "0.8.2"}}}}}
 ```
 
 ## Init
@@ -136,12 +124,14 @@ since the server started.
 ## User code
 
 Some configuration keys take a qualified symbol naming a function provided by the user.
-That code should live in a `src` dir next to the config file.
+That code should live in the `clojure-cli.repl/src` dir next to the config file.
 For example `dev.prompt/prompt` maps to `.cljconf/org.clojure/clojure-cli.repl/src/dev/prompt.clj`.
+For the prompt, your own commands, the hooks, and middleware, the config editor creates this file for you.
+It loads the file each time you close your editor. `reload-config` does not load code files.
 
 ## Dependencies
 
-You can place a `deps.edn` next to the config file to put user code
+You can place a `deps.edn` in the `clojure-cli.repl` dir next to the config file to put user code
 and libraries on the classpath. Entries in `:deps` load in both processes.
 The aliases `:clojure-cli.repl/client` and `:clojure-cli.repl/server`
 are used to target one process.

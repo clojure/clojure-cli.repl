@@ -17,16 +17,35 @@ the namespace of each editor evaluation and requires your [`:auto-require`](conf
 Start the REPL with `clojure -M:repl`. Editors connect through the `.nrepl-port`
 file that it writes.
 
-* Conjure: connects when you open a Clojure file. If the REPL is not running,
-  it can be started automatically with `vim.g["conjure#client#clojure#nrepl#connection#auto_repl#cmd"] = "clojure -M:serve"`.
-* Calva: run "Calva: Connect to a Running REPL Server in your Project". For Jack-in
-  to start the server, add a custom connect sequence with
-  `"customJackInCommandLine": "clojure -M:serve"` and `"nReplPortFile": [".nrepl-port"]`.
-* CIDER: run `cider-connect`. For `cider-jack-in` to start the server, set
-  `cider-jack-in-cmd` to `"clojure -M:serve"`.
+* Conjure: connects when you open a Clojure file.
+* Calva: run "Calva: Connect to a Running REPL Server in your Project".
+* CIDER: run `cider-connect`.
 
-When an editor starts the server, run `clojure -M:attach` to launch the terminal
-REPL, by hand or scripted from your editor.
+## Starting the server from your editor
+
+Your editor can start the server, and the terminal REPL can attach to it later.
+Add these two aliases next to `:repl`, with the same version in both:
+
+```clojure
+;; ~/.clojure/deps.edn
+{:aliases
+ {:serve {:extra-deps {io.github.clojure/clojure-cli.repl-server {:mvn/version "0.2.3"}}
+          :main-opts ["-m" "clojure-cli.repl.server"]}
+  :attach {:replace-paths []
+           :replace-deps {io.github.clojure/clojure-cli.repl-client {:mvn/version "0.2.3"}}
+           :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
+           :main-opts ["-m" "clojure-cli.repl.client"]}}}
+```
+
+Then make `clojure -M:serve` the command that your editor runs:
+
+* Conjure: set `vim.g["conjure#client#clojure#nrepl#connection#auto_repl#cmd"]` to `"clojure -M:serve"`.
+* Calva: add a custom connect sequence with
+  `"customJackInCommandLine": "clojure -M:serve"` and `"nReplPortFile": [".nrepl-port"]`.
+* CIDER: set `cider-jack-in-cmd` to `"clojure -M:serve"`.
+
+Run `clojure -M:attach` in the project directory to start the terminal REPL, by
+hand or scripted from your editor.
 
 ## Code echo
 
@@ -51,4 +70,4 @@ from. By default, the terminal namespace does not change. Set
 ## cider-nrepl
 
 Calva and CIDER use cider-nrepl for some features, such as the debugger and the
-test runner. To use them, add cider-nrepl to the server. See [third-party middleware](middleware.md).
+test runner. To use them, add cider-nrepl to the server. See [third-party middleware](middleware.md#third-party-middleware).

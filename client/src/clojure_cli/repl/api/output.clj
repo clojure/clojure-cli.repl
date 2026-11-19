@@ -18,6 +18,10 @@
   ^Terminal []
   (.getTerminal ^LineReader @reader))
 
+(def ^:private held-prints
+  "Atom holding the segments that wait while a view has the screen"
+  (atom nil))
+
 (defn width [] (.getWidth (terminal)))
 
 (defn height [] (.getHeight (terminal)))
@@ -26,7 +30,19 @@
   "Print a vector of {:text :style} segments above the input line, without
    disturbing in-progress input."
   [segments]
-  (.printAbove ^LineReader @reader (color/build-attrib-str segments)))
+  (let [held (swap! held-prints #(when % (conj % segments)))]
+    (when-not held
+      (.printAbove ^LineReader @reader (color/build-attrib-str segments)))))
+
+(defn hold-prints [f]
+  (reset! held-prints [])
+  (let [printed (java.io.StringWriter.)]
+    (try (binding [*out* printed] (f))
+         (finally
+           (let [[held] (reset-vals! held-prints nil)]
+             (run! print-above held)
+             (print (str printed))
+             (flush))))))
 
 (defn show-below
   "Show segments in a pane directly below the input line.
