@@ -92,5 +92,5 @@ Middleware symbols provided after the `repl` argument are appended to
 `:middleware`. Dependencies must be on the server classpath, for example through `-Sdeps`.
 
 ```
-clojure -Sdeps '{:deps {io.github.clojure/clojure-cli.repl-server {:mvn/version "0.2.3"} cider/cider-nrepl {:mvn/version "0.62.2"}}}' -M -m clojure-cli.repl.server repl cider.nrepl/cider-middleware
+clojure -Sdeps '{:deps {io.github.clojure/clojure-cli.repl-server {:mvn/version "0.3.0"} cider/cider-nrepl {:mvn/version "0.62.2"}}}' -M -m clojure-cli.repl.server repl cider.nrepl/cider-middleware
 ```

@@ -29,10 +29,10 @@ Add these two aliases next to `:repl`, with the same version in both:
 ```clojure
 ;; ~/.clojure/deps.edn
 {:aliases
- {:serve {:extra-deps {io.github.clojure/clojure-cli.repl-server {:mvn/version "0.2.3"}}
+ {:serve {:extra-deps {io.github.clojure/clojure-cli.repl-server {:mvn/version "0.3.0"}}
           :main-opts ["-m" "clojure-cli.repl.server"]}
   :attach {:replace-paths []
-           :replace-deps {io.github.clojure/clojure-cli.repl-client {:mvn/version "0.2.3"}}
+           :replace-deps {io.github.clojure/clojure-cli.repl-client {:mvn/version "0.3.0"}}
            :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
            :main-opts ["-m" "clojure-cli.repl.client"]}}}
 ```

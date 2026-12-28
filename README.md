@@ -17,7 +17,7 @@ forms to build full-screen tools for your own project.
 Run this in any project directory:
 
 ```
-clojure -Sdeps '{:deps {io.github.clojure/clojure-cli.repl-server {:mvn/version "0.2.3"}}}' -M -m clojure-cli.repl.server repl
+clojure -Sdeps '{:deps {io.github.clojure/clojure-cli.repl-server {:mvn/version "0.3.0"}}}' -M -m clojure-cli.repl.server repl
 ```
 
 Press `C-x p` (ctrl-x, then p) to open the command browser.
@@ -29,7 +29,7 @@ config directory. That is `~/.clojure` unless `CLJ_CONFIG` or `XDG_CONFIG_HOME` 
 
 ```clojure
 {:aliases
- {:repl {:extra-deps {io.github.clojure/clojure-cli.repl-server {:mvn/version "0.2.3"}}
+ {:repl {:extra-deps {io.github.clojure/clojure-cli.repl-server {:mvn/version "0.3.0"}}
          :main-opts ["-m" "clojure-cli.repl.server" "repl"]}}}
 ```
 
